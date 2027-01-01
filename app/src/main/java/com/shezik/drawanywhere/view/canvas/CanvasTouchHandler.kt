@@ -20,7 +20,10 @@ import android.util.Log
 import android.view.MotionEvent
 import androidx.compose.ui.geometry.Offset
 import com.shezik.drawanywhere.DrawViewModel
+import com.shezik.drawanywhere.drawing.PointerDynamics
 import com.shezik.drawanywhere.model.StrokeModifier
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 private const val FINGER_HOVER_DELAY_MS = 300L
@@ -71,6 +74,7 @@ class CanvasTouchHandler(
     twoFingerDoubleTapDelayMs: Long = 0L,
     threeFingerDoubleTapDelayMs: Long = TapGestureDetector.TAP_INTERVAL_MS,
     // Finger drawing toggle: checked on every DOWN to support runtime changes
+    private val density: Float = 1f,
     private val fingerDrawingEnabled: () -> Boolean = { true },
 ) {
 
@@ -86,7 +90,7 @@ class CanvasTouchHandler(
     private var strokeInProgress: Boolean = false
     private var strokePending: Boolean = false
     private var pendingModifier: StrokeModifier = StrokeModifier.None
-    private val pendingMovePoints = mutableListOf<Offset>()
+    private val pendingMovePoints = mutableListOf<Pair<Offset, PointerDynamics>>()
     private var downTimeMs: Long = 0L
     private val fingerDebounceMs: Long = 50L
 
@@ -158,18 +162,25 @@ class CanvasTouchHandler(
         private set
 
     fun handleEvent(event: MotionEvent): Boolean {
-        // Track pointer position for size preview
+        // Pressure is unknown in air. Once in contact, the stroke itself
+        // gives feedback. Keep the full-size indicator for e.g. the eraser.
+        val freehand = viewModel.uiState.value.currentPenType.supportsBrush
         when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                hoverState = null
+                onInvalidate()
+            }
             MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount == 1) {
+                if (event.pointerCount == 1 && !freehand) {
                     hoverState = HoverState(Offset(event.x, event.y),
                         delayMs = if (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER)
                             FINGER_HOVER_DELAY_MS else STYLUS_HOVER_DELAY_MS)
                 }
             }
-            MotionEvent.ACTION_HOVER_MOVE -> {
-                hoverState = HoverState(Offset(event.x, event.y), delayMs = STYLUS_HOVER_DELAY_MS)
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                if (!strokeInProgress && !strokePending) hoverState = HoverState(Offset(event.x, event.y))
                 onInvalidate()
+                return true
             }
             MotionEvent.ACTION_UP,
             MotionEvent.ACTION_CANCEL -> {
@@ -179,10 +190,10 @@ class CanvasTouchHandler(
                 onInvalidate()
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
-                hoverState?.let { s ->
-                    hoverState = s.copy(fadeStartTimeMs = System.currentTimeMillis(), delayMs = STYLUS_HOVER_DELAY_MS)
-                }
+                hoverState = if (freehand) null else hoverState?.copy(
+                    fadeStartTimeMs = System.currentTimeMillis(), delayMs = STYLUS_HOVER_DELAY_MS)
                 onInvalidate()
+                return true
             }
         }
 
@@ -320,7 +331,8 @@ class CanvasTouchHandler(
 
         if (isStylus) {
             Log.d(TAG, "  → stylus DOWN: stroke started (ptr=#$activePointerId, mod=$pendingModifier)")
-            viewModel.startStroke(worldPt, pendingModifier)
+            viewModel.startStroke(worldPt, pendingModifier,
+                PointerDynamics(event.eventTime, event.pressure, vp.zoom / density, penTilt(event, 0)))
             strokeInProgress = true
             strokePending = false
         } else {
@@ -330,70 +342,73 @@ class CanvasTouchHandler(
             }
             Log.d(TAG, "  → finger DOWN: pending (debounce=${fingerDebounceMs}ms)")
             pendingMovePoints.clear()
-            pendingMovePoints.add(worldPt)
+            pendingMovePoints.add(worldPt to PointerDynamics(event.eventTime, dpPerWorldPixel = vp.zoom / density))
             strokePending = true
         }
     }
 
     private fun onPointerMove(event: MotionEvent, vp: CanvasViewport) {
         if (strokePending) {
-            accumulatePendingPoints(event, vp)
+            forEachSample(event, vp) { point, input -> pendingMovePoints.add(point to input) }
             if (event.eventTime - downTimeMs < fingerDebounceMs) return
-            flushPendingStroke(event.eventTime)
+            flushPendingStroke()
             onInvalidate()
             return
         }
         if (!strokeInProgress) return
-        appendPointsToStroke(event, vp)
+        forEachSample(event, vp, viewModel::updateStroke)
         onInvalidate()
     }
 
-    private fun accumulatePendingPoints(event: MotionEvent, vp: CanvasViewport) {
-        val pi = event.findPointerIndex(activePointerId)
-        if (pi < 0) return
-        for (i in 0 until event.historySize) {
-            pendingMovePoints.add(vp.screenToWorld(
-                Offset(event.getHistoricalX(pi, i), event.getHistoricalY(pi, i))))
-        }
-        pendingMovePoints.add(vp.screenToWorld(
-            Offset(event.getX(pi), event.getY(pi))))
+    private fun penTilt(event: MotionEvent, pi: Int, history: Int = -1): Offset {
+        fun axis(id: Int) = if (history < 0) event.getAxisValue(id, pi)
+            else event.getHistoricalAxisValue(id, pi, history)
+        val tilt = axis(MotionEvent.AXIS_TILT)
+        if (!tilt.isFinite() || tilt <= 0f) return Offset.Zero
+        val angle = axis(MotionEvent.AXIS_ORIENTATION)
+        if (!angle.isFinite()) return Offset.Zero
+        return Offset(sin(angle), -cos(angle)) * sin(tilt)
     }
 
-    private fun flushPendingStroke(eventTime: Long) {
-        Log.d(TAG, "  → debounce ended (${eventTime - downTimeMs}ms): flushing ${pendingMovePoints.size} pts")
-        viewModel.startStroke(pendingMovePoints.removeAt(0), pendingModifier)
-        for (pt in pendingMovePoints) viewModel.updateStroke(pt)
+    private inline fun forEachSample(
+        event: MotionEvent, vp: CanvasViewport, emit: (Offset, PointerDynamics) -> Unit
+    ) {
+        val pi = event.findPointerIndex(activePointerId)
+        if (pi < 0) return
+        val stylus = event.getToolType(pi) == MotionEvent.TOOL_TYPE_STYLUS
+        val scale = vp.zoom / density
+        for (i in 0 until event.historySize) {
+            val pt = Offset(event.getHistoricalX(pi, i), event.getHistoricalY(pi, i))
+            val pressure = if (stylus) event.getHistoricalPressure(pi, i) else null
+            emit(vp.screenToWorld(pt), PointerDynamics(event.getHistoricalEventTime(i), pressure, scale,
+                if (stylus) penTilt(event, pi, i) else Offset.Zero))
+        }
+        val pt = Offset(event.getX(pi), event.getY(pi))
+        val pressure = if (stylus) event.getPressure(pi) else null
+        emit(vp.screenToWorld(pt), PointerDynamics(event.eventTime, pressure, scale,
+            if (stylus) penTilt(event, pi) else Offset.Zero, event.actionMasked == MotionEvent.ACTION_UP))
+    }
+
+    private fun flushPendingStroke() {
+        val (first, input) = pendingMovePoints.first()
+        viewModel.startStroke(first, pendingModifier, input)
+        for (i in 1..pendingMovePoints.lastIndex) {
+            val (pt, sample) = pendingMovePoints[i]
+            viewModel.updateStroke(pt, sample)
+        }
         pendingMovePoints.clear()
         strokeInProgress = true
         strokePending = false
     }
 
-    private fun appendPointsToStroke(event: MotionEvent, vp: CanvasViewport) {
-        val pi = event.findPointerIndex(activePointerId)
-        if (pi < 0) return
-        for (i in 0 until event.historySize) {
-            viewModel.updateStroke(vp.screenToWorld(
-                Offset(event.getHistoricalX(pi, i), event.getHistoricalY(pi, i))))
-        }
-        viewModel.updateStroke(vp.screenToWorld(
-            Offset(event.getX(pi), event.getY(pi))))
-    }
-
     private fun onPointerUp(event: MotionEvent) {
-        if (strokePending) {
-            if (pendingMovePoints.size > 1) {
-                Log.d(TAG, "  → finger lifted before debounce: flushing ${pendingMovePoints.size} pts")
-                flushPendingStroke(event.eventTime)
-                viewModel.finishStroke()
-                strokeInProgress = false
-            } else {
-                Log.d(TAG, "  → tap: single-point dot")
-                viewModel.startStroke(pendingMovePoints.first(), pendingModifier)
-                viewModel.finishStroke()
-            }
-            discardPendingStroke()
-        }
+        if (strokePending) flushPendingStroke()
         if (strokeInProgress) {
+            val config = viewModel.uiState.value.currentPenConfig
+            if (event.actionMasked == MotionEvent.ACTION_UP && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS &&
+                config.penType.supportsBrush) {
+                forEachSample(event, viewModel.viewport.value, viewModel::updateStroke)
+            }
             Log.d(TAG, "  → ${eventActionName(event.actionMasked)}: stroke finished (ptr=#$activePointerId)")
             strokeInProgress = false
             activePointerId = -1

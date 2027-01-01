@@ -10,11 +10,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.shezik.drawanywhere"
+        applicationId = "com.shezik.drawanywhere.wheel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.3"
+        versionCode = 26
+        versionName = "2.3-wheel.21"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -79,6 +79,7 @@ dependencies {
     // Transitive dependencies
     androidTestImplementation(libs.androidx.monitor)
     androidTestImplementation(libs.junit)
+    androidTestImplementation(libs.kotlinx.coroutines.test)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.animation.core)
     implementation(libs.androidx.animation)

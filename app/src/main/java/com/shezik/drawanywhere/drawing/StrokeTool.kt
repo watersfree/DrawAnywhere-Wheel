@@ -9,7 +9,7 @@ import androidx.compose.ui.geometry.Offset
  * The same [ToolContext] is shared across all tools.
  */
 interface StrokeTool {
-    fun onStart(point: Offset)
-    fun onMove(point: Offset)
+    fun onStart(point: Offset, dynamics: PointerDynamics = PointerDynamics())
+    fun onMove(point: Offset, dynamics: PointerDynamics = PointerDynamics())
     fun onFinish()
 }

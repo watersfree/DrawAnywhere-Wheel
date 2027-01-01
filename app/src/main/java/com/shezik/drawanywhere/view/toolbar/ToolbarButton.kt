@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -19,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.shezik.drawanywhere.R
 import com.shezik.drawanywhere.UiState
+import com.shezik.drawanywhere.model.BrushStyle
 import com.shezik.drawanywhere.model.PenType
 import com.shezik.drawanywhere.view.canvas.LockMode
 
@@ -67,6 +69,7 @@ internal fun createAllToolbarButtons(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onPenTypeSwitch: (PenType) -> Unit,
+    onBrushChange: (BrushStyle) -> Unit,
     onColorChange: (Color) -> Unit,
     onPresetColorChange: (Color) -> Unit = onColorChange,
     onStrokeWidthChange: (Float) -> Unit,
@@ -76,6 +79,8 @@ internal fun createAllToolbarButtons(
     onChangeVisibleOnStart: (Boolean) -> Unit,
     fingerDrawingEnabled: Boolean,
     onChangeFingerDrawingEnabled: (Boolean) -> Unit,
+    onChangeSnapToEdge: (Boolean) -> Unit,
+    onChangeAutoHide: (Boolean) -> Unit,
     onCycleLockMode: () -> Unit,
     lockMode: LockMode,
     onQuitApplication: () -> Unit
@@ -102,11 +107,20 @@ internal fun createAllToolbarButtons(
     ),
     ToolbarButton(
         id = "tool_controls",
-        icon = uiState.currentPenType.icon,
+        icon = when {
+            uiState.currentPenType != PenType.Pen -> uiState.currentPenType.icon
+            uiState.currentPenConfig.brush == BrushStyle.Brush -> Icons.Default.Brush
+            uiState.currentPenConfig.brush == BrushStyle.Dynamic -> Icons.Default.Draw
+            else -> Icons.Default.Gesture
+        },
         contentDescription = stringResource(R.string.tool_controls),
         popupPages = listOf(
-            { PenTypeSelector(currentPenType = uiState.currentPenType, onPenTypeSwitch = onPenTypeSwitch) },
-            { PenControls(penConfig = uiState.currentPenConfig, onStrokeWidthChange = onStrokeWidthChange, onAlphaChange = onAlphaChange, alphaEnabled = !uiState.currentPenType.isEraser) }
+            {
+                Column {
+                    PenTypeSelector(uiState.currentPenConfig, onPenTypeSwitch, onBrushChange)
+                    PenControls(uiState.currentPenConfig, onStrokeWidthChange, onAlphaChange, !uiState.currentPenType.isEraser)
+                }
+            }
         )
     ),
     ToolbarButton(
@@ -164,6 +178,10 @@ internal fun createAllToolbarButtons(
                 onChangeVisibleOnStart = onChangeVisibleOnStart,
                 fingerDrawingEnabled = fingerDrawingEnabled,
                 onChangeFingerDrawingEnabled = onChangeFingerDrawingEnabled,
+                snapToEdge = uiState.snapToEdge,
+                onChangeSnapToEdge = onChangeSnapToEdge,
+                autoHide = uiState.autoHideDockedWheel,
+                onChangeAutoHide = onChangeAutoHide,
                 onQuitApplication = onQuitApplication
             ) },
             { AboutScreen() }

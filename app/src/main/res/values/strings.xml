@@ -1,5 +1,10 @@
 <resources>
-    <string name="app_name">DrawAnywhere</string>
+    <string name="ink_brush">Ink brush</string>
+    <string name="dynamic_pen">Dynamic pen</string>
+    <string name="brush">Brush</string>
+    <string name="brush_style">Brush style</string>
+    <string name="tool_wheel">Tool wheel</string>
+    <string name="app_name">DrawAnywhere Wheel</string>
     <string name="permission_required">Permission Required</string>
     <string name="overlay_permission_description">This application needs overlay permission to place the canvas on top of other apps.</string>
     <string name="permission_accept">Proceed</string>
@@ -15,12 +20,15 @@
     <string name="laser">Laser</string>
     <string name="color">Color</string>
     <string name="width">Width</string>
+    <string name="brush_width_range">Fine → Broad</string>
     <string name="opacity">Opacity</string>
     <string name="horizontal">Horizontal</string>
     <string name="vertical">Vertical</string>
     <string name="clear_on_hiding_canvas">Clear canvas on hide</string>
     <string name="canvas_visible_on_start">Open canvas on start</string>
     <string name="finger_drawing">Finger drawing</string>
+    <string name="snap_to_edge">Snap to screen edge</string>
+    <string name="auto_hide_wheel">Hide docked wheel</string>
     <string name="quit">Quit</string>
     <string name="hide_canvas">Hide canvas</string>
     <string name="show_canvas">Show canvas</string>

@@ -26,12 +26,15 @@ fun PenControls(
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface
         )
+        val freehand = penConfig.penType.supportsBrush
+        val brush = penConfig.brush
+        val rangeLabel = stringResource(R.string.brush_width_range)
         SliderControl(
             label = stringResource(R.string.width),
-            value = penConfig.width,
-            valueRange = 1f..50f,
-            onValueChange = onStrokeWidthChange,
-            valueDisplay = { "${it.toInt()}px" },
+            value = if (freehand) brush.fractionAt(penConfig.width) else penConfig.width,
+            valueRange = if (freehand) 0f..1f else 1f..penConfig.maxWidth,
+            onValueChange = { onStrokeWidthChange(if (freehand) brush.sizeAt(it) else it) },
+            valueDisplay = { if (freehand) rangeLabel else "${it.toInt()}px" },
             enabled = true,
         )
         SliderControl(

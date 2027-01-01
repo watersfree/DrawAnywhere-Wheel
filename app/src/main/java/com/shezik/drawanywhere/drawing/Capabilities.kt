@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Offset
 import com.shezik.drawanywhere.util.distance
 import com.shezik.drawanywhere.util.distancePointToLineSegment
 import com.shezik.drawanywhere.util.hitTestRectEdge
+import com.shezik.drawanywhere.model.BrushStyle
 import com.shezik.drawanywhere.model.Stroke
 
 /** Renders a stroke onto [canvas] using [paint]. */
@@ -24,19 +25,110 @@ interface HitTester {
 
 object PenRenderer : Renderer {
     override fun render(stroke: Stroke, canvas: Canvas, paint: Paint, now: Long) {
-        canvas.drawPath(buildPath(stroke._points), paint)
+        drawInk(stroke, canvas, paint, now = now)
+    }
+
+    internal fun drawInk(stroke: Stroke, canvas: Canvas, paint: Paint, scale: Float = 1f, now: Long = Long.MAX_VALUE) {
+        val variable = stroke.widths.isNotEmpty()
+        if (variable && stroke.brush == BrushStyle.Ink && scale == 1f) {
+            InkBrush.draw(stroke, canvas, paint, now)
+            return
+        }
+        paint.strokeWidth = stroke.width * scale
+        if (stroke.points.size == 1 && stroke.brush != BrushStyle.Brush) {
+            paint.strokeWidth = (stroke.widths.firstOrNull() ?: stroke.width) * scale
+            val p = stroke.points.first()
+            canvas.drawPoint(p.x, p.y, paint)
+            return
+        }
+        val glow = variable && scale != 1f
+        val cached = if (glow) stroke.glowPath else stroke.inkPath
+        val path = cached ?: if (variable) buildRibbon(stroke, scale) else buildPath(stroke.points)
+        if (stroke.finished && cached == null) {
+            if (glow) stroke.glowPath = path else stroke.inkPath = path
+        }
+        val previousStyle = paint.style
+        if (variable) paint.style = Paint.Style.FILL
+        canvas.drawPath(path, paint)
+        paint.style = previousStyle
     }
 
     fun buildPath(points: List<Offset>): Path {
         val p = Path()
         if (points.isEmpty()) return p
         p.moveTo(points[0].x, points[0].y)
-        points.zipWithNext().forEachIndexed { i, (a, b) ->
-            val mx = (a.x + b.x) / 2f; val my = (a.y + b.y) / 2f
-            if (i == 0) p.lineTo(mx, my) else p.quadTo(a.x, a.y, mx, my)
+        for (i in 0 until points.lastIndex) {
+            val a = points[i]
+            val mid = (a + points[i + 1]) / 2f
+            if (i == 0) p.lineTo(mid.x, mid.y) else p.quadTo(a.x, a.y, mid.x, mid.y)
         }
         p.lineTo(points.last().x, points.last().y)
         return p
+    }
+
+    /**
+     * Follow the same midpoint quadratics as fixed ink. Interpolate radius along the
+     * curve and union the nib sweeps or circular strips in one nonzero-winding fill.
+     * A translucent stroke therefore has no dark seams or dots at sample boundaries.
+     */
+    private fun buildRibbon(stroke: Stroke, scale: Float): Path {
+        val points = stroke.points
+        val widths = stroke.widths
+        val path = Path()
+        var prev = points.first()
+        var radius = widths.first() * scale / 2f
+        val angled = stroke.brush == BrushStyle.Brush
+        if (!angled) path.addCircle(prev.x, prev.y, radius, Path.Direction.CW)
+        if (points.size == 1) {
+            BrushNib.sweep(path, prev, radius, prev, radius)
+            return path
+        }
+
+        fun connect(next: Offset, r: Float) {
+            if (angled) {
+                BrushNib.sweep(path, prev, radius, next, r)
+                prev = next
+                radius = r
+                return
+            }
+            val d = next - prev
+            val length = d.getDistance()
+            if (length > 0.001f) {
+                val normal = Offset(d.y, -d.x) / length
+                val a = normal * radius
+                val b = normal * r
+                path.moveTo(prev.x + a.x, prev.y + a.y)
+                path.lineTo(next.x + b.x, next.y + b.y)
+                path.lineTo(next.x - b.x, next.y - b.y)
+                path.lineTo(prev.x - a.x, prev.y - a.y)
+                path.close()
+            }
+            path.addCircle(next.x, next.y, r, Path.Direction.CW)
+            prev = next
+            radius = r
+        }
+
+        for (i in 0 until points.lastIndex) {
+            val start = prev
+            val startR = radius
+            val control = points[i]
+            val controlR = widths[i] * scale / 2f
+            val end = (control + points[i + 1]) / 2f
+            val endR = (widths[i] + widths[i + 1]) * scale / 4f
+            // Only subdivide where the quadratic bends away from its chord.
+            val bend = (control - (start + end) / 2f).getDistance()
+            val steps = if (i == 0) 1 else (1 + kotlin.math.sqrt(bend).toInt()).coerceAtMost(8)
+            for (j in 1..steps) {
+                val t = j.toFloat() / steps
+                val u = 1f - t
+                connect(
+                    start * (u * u) + control * (2f * t * u) + end * (t * t),
+                    startR * u * u + controlR * 2f * t * u + endR * t * t,
+                )
+            }
+        }
+        connect(points.last(), widths.last() * scale / 2f)
+        return path
     }
 }
 
@@ -76,17 +168,14 @@ object LaserRenderer : Renderer {
             else ((ttl - elapsed) / (ttl * (1f - FADE_START))).coerceIn(0f, 1f)
 
         val baseAlpha = paint.alpha.toFloat()
-        val path = PenRenderer.buildPath(stroke.points)
 
         // Glow: wider and dimmer, derived from the stroke's own color/alpha
-        paint.strokeWidth = stroke.width * GLOW_WIDTH
         paint.alpha = (baseAlpha * GLOW_ALPHA * fade).toInt().coerceIn(0, 255)
-        canvas.drawPath(path, paint)
+        PenRenderer.drawInk(stroke, canvas, paint, GLOW_WIDTH)
 
         // Core: normal width, stroke's full alpha
-        paint.strokeWidth = stroke.width
         paint.alpha = (baseAlpha * fade).toInt().coerceIn(0, 255)
-        canvas.drawPath(path, paint)
+        PenRenderer.drawInk(stroke, canvas, paint)
     }
 }
 
@@ -95,8 +184,11 @@ object LaserRenderer : Renderer {
 object SegmentHitTester : HitTester {
     override fun hitTest(stroke: Stroke, point: Offset, radius: Float): Boolean {
         val pts = stroke.points
-        if (pts.size == 1) return distance(pts[0], point) <= radius
-        return pts.zipWithNext().any { (a, b) -> distancePointToLineSegment(point, a, b) <= radius }
+        fun reach(i: Int) = radius + ((stroke.widths.getOrNull(i) ?: stroke.width) - stroke.width) / 2f
+        if (pts.size == 1) return distance(pts[0], point) <= reach(0)
+        return (0 until pts.lastIndex).any { i ->
+            distancePointToLineSegment(point, pts[i], pts[i + 1]) <= maxOf(reach(i), reach(i + 1))
+        }
     }
 }
 

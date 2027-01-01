@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import com.shezik.drawanywhere.DrawController
 import com.shezik.drawanywhere.DrawViewModel
+import com.shezik.drawanywhere.drawing.InkBrush
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -66,6 +67,7 @@ class NativeDrawCanvasView(
         },
         onThreeFingerDoubleTap = { viewModel.toggleCanvasPassthrough() },
         onThreeFingerTripleTap = { viewModel.setCanvasVisibility(false) },
+        density = context.resources.displayMetrics.density,
         fingerDrawingEnabled = { viewModel.uiState.value.fingerDrawingEnabled },
     )
 
@@ -116,14 +118,20 @@ class NativeDrawCanvasView(
 
         val vp = viewModel.viewport.value
 
-        drawController.removeExpiredStrokes(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        drawController.removeExpiredStrokes(now)
+        var inkDelay = Long.MAX_VALUE
 
         canvas.save()
         canvas.translate(-vp.panX * vp.zoom, -vp.panY * vp.zoom)
         canvas.scale(vp.zoom, vp.zoom)
 
         for (stroke in drawController.strokeList) {
-            stroke.render(canvas, pathPaint)
+            stroke.renderAt(canvas, pathPaint, now)
+            if (!stroke.penType.isEphemeral && stroke.contacts.isNotEmpty()) {
+                inkDelay = if (stroke.sweeping(now)) 0L
+                    else minOf(inkDelay, InkBrush.frameDelay(now - stroke.contacts.last().time))
+            }
         }
         canvas.restore()
 
@@ -136,7 +144,14 @@ class NativeDrawCanvasView(
                 (1f - elapsed / state.fadeMs.toFloat()).coerceIn(0f, 1f)
             } else 1f
 
-            if (alpha > 0f) {
+            if (alpha > 0f && config.penType.supportsBrush) {
+                // Fixed screen-space aiming point with a white keyline on dark paper.
+                val density = resources.displayMetrics.density
+                hoverFillPaint.color = 0xf0ffffff.toInt()
+                canvas.drawCircle(state.point.x, state.point.y, 1.8f * density, hoverFillPaint)
+                hoverFillPaint.color = 0xff282828.toInt()
+                canvas.drawCircle(state.point.x, state.point.y, 1.15f * density, hoverFillPaint)
+            } else if (alpha > 0f) {
                 val penColor = config.color
                 val penAlpha = config.alpha
                 val rgb = penColor.toArgb() and 0x00FFFFFF
@@ -188,9 +203,10 @@ class NativeDrawCanvasView(
         }
 
         // Keep refreshing while ephemeral strokes are fading
-        if (drawController.strokeList.any { it.penType.isEphemeral }) {
+        if (inkDelay == 0L) postInvalidateOnAnimation()
+        else if (drawController.strokeList.any { it.penType.isEphemeral }) {
             postInvalidateDelayed(FRAME_INTERVAL_MS)
-        }
+        } else if (inkDelay != Long.MAX_VALUE) postInvalidateDelayed(inkDelay)
     }
 
     // ── Viewport observation (for HUD updates) ────────────────────

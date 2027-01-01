@@ -40,6 +40,7 @@ enum class PenType(
     StrokeEraser(R.string.stroke_eraser, InkEraser24Px, PenRenderer, SegmentHitTester, isEraser = true),
     PixelEraser(R.string.pixel_eraser, Icons.Default.BlurOn, PenRenderer, SegmentHitTester, isEraser = true);
 
+    val supportsBrush: Boolean get() = this == Pen || this == Laser
     val isEphemeral: Boolean get() = ttlMs != null
 
     fun createTool(ctx: ToolContext): StrokeTool = when (this) {
@@ -50,9 +51,31 @@ enum class PenType(
     }
 }
 
+data class BrushSettings(val width: Float = 5f, val alpha: Float = 1f)
+
+/** Color belongs to the tool. The selected brush determines both slider values. */
 data class PenConfig(
-    val penType: PenType = PenType.Pen,
-    val color: Color = Color.Red,
-    val width: Float = 5f,
-    val alpha: Float = 1f
-)
+    val penType: PenType,
+    val color: Color,
+    val brush: BrushStyle,
+    val brushSettings: Map<BrushStyle, BrushSettings>,
+) {
+    constructor(
+        penType: PenType = PenType.Pen,
+        color: Color = Color.Red,
+        width: Float = 5f,
+        alpha: Float = 1f,
+        brush: BrushStyle = BrushStyle.Dynamic,
+    ) : this(penType, color, brush,
+        if (penType.supportsBrush) BrushStyle.entries.associateWith {
+            if (it == brush) BrushSettings(width, alpha) else BrushSettings()
+        } else mapOf(brush to BrushSettings(width, alpha))
+    )
+
+    val maxWidth get() = if (penType.supportsBrush) brush.maxWidth else 50f
+    val width: Float get() = brushSettings.getValue(brush).width
+    val alpha: Float get() = brushSettings.getValue(brush).alpha
+
+    fun withSettings(width: Float = this.width, alpha: Float = this.alpha): PenConfig =
+        copy(brushSettings = brushSettings + (brush to BrushSettings(width.coerceIn(1f, maxWidth), alpha)))
+}

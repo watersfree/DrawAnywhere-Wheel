@@ -17,6 +17,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>.
 package com.shezik.drawanywhere
 
 import androidx.compose.ui.geometry.Offset
+import com.shezik.drawanywhere.drawing.PointerDynamics
 import com.shezik.drawanywhere.drawing.StrokeTool
 import com.shezik.drawanywhere.drawing.ToolContext
 import com.shezik.drawanywhere.model.DrawAction
@@ -65,14 +66,14 @@ class DrawController(initialConfig: PenConfig) {
         onStrokesChanged?.invoke()
     }
 
-    fun createStroke(newPoint: Offset) {
+    fun createStroke(newPoint: Offset, dynamics: PointerDynamics = PointerDynamics()) {
         val tool = penConfig.penType.createTool(toolContext)
         activeTool = tool
-        tool.onStart(newPoint)
+        tool.onStart(newPoint, dynamics)
     }
 
-    fun updateLatestStroke(newPoint: Offset) {
-        activeTool?.onMove(newPoint)
+    fun updateLatestStroke(newPoint: Offset, dynamics: PointerDynamics = PointerDynamics()) {
+        activeTool?.onMove(newPoint, dynamics)
     }
 
     fun finishStroke() {

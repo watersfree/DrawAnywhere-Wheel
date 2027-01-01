@@ -108,6 +108,8 @@ class DrawViewModelE2ETest {
     @Test
     fun toolbarOrientationToggle() = runTest {
         val vm = createViewModel()
+        assertEquals(ToolbarOrientation.WHEEL, vm.uiState.first().toolbarOrientation)
+        vm.toggleToolbarOrientation()
         assertEquals(ToolbarOrientation.HORIZONTAL, vm.uiState.first().toolbarOrientation)
         vm.toggleToolbarOrientation()
         assertEquals(ToolbarOrientation.VERTICAL, vm.uiState.first().toolbarOrientation)

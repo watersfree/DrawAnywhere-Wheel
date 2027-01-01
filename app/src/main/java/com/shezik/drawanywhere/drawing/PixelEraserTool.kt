@@ -14,12 +14,12 @@ class PixelEraserTool(private val ctx: ToolContext) : StrokeTool {
 
     private var snapshot: List<Stroke>? = null
 
-    override fun onStart(point: Offset) {
+    override fun onStart(point: Offset, dynamics: PointerDynamics) {
         snapshot = null
         eraseAt(point)
     }
 
-    override fun onMove(point: Offset) {
+    override fun onMove(point: Offset, dynamics: PointerDynamics) {
         eraseAt(point)
     }
 
@@ -66,30 +66,27 @@ class PixelEraserTool(private val ctx: ToolContext) : StrokeTool {
             }
             if (keep.all { it }) { i--; continue }
 
-            val segments = mutableListOf<MutableList<Offset>>()
-            var seg: MutableList<Offset>? = null
-            for (j in pts.indices) {
-                if (keep[j]) {
-                    if (seg == null) seg = mutableListOf()
-                    seg.add(pts[j])
-                } else {
-                    if (!seg.isNullOrEmpty()) {
-                        segments.add(seg)
-                        seg = null
-                    }
-                }
-            }
-            if (!seg.isNullOrEmpty()) segments.add(seg)
-
             strokes.removeAt(i)
-            for (segPts in segments.reversed()) {
-                strokes.add(i, Stroke(
-                    _points = segPts,
-                    color = stroke.color,
-                    width = stroke.width,
-                    alpha = stroke.alpha,
-                    penType = stroke.penType,
-                ))
+            var end = pts.size
+            while (end > 0) {
+                if (!keep[end - 1]) {
+                    end--
+                    continue
+                }
+                var start = end - 1
+                while (start > 0 && keep[start - 1]) start--
+                val fragment = stroke.copy(
+                    _points = pts.subList(start, end).toMutableList(),
+                    widths = if (stroke.widths.isEmpty()) mutableListOf()
+                        else stroke.widths.subList(start, end).toMutableList(),
+                    wetness = if (stroke.wetness.isEmpty()) mutableListOf()
+                        else stroke.wetness.subList(start, end).toMutableList(),
+                    contacts = if (stroke.contacts.isEmpty()) mutableListOf()
+                        else stroke.contacts.subList(start, end).toMutableList(),
+                )
+                fragment.finished = true
+                strokes.add(i, fragment)
+                end = start
             }
             i--
         }

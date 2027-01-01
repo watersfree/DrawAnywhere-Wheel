@@ -2,6 +2,7 @@ package com.shezik.drawanywhere.view.toolbar
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -10,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -27,6 +29,10 @@ internal fun ToolbarControls(
     onChangeVisibleOnStart: (Boolean) -> Unit,
     fingerDrawingEnabled: Boolean,
     onChangeFingerDrawingEnabled: (Boolean) -> Unit,
+    snapToEdge: Boolean,
+    onChangeSnapToEdge: (Boolean) -> Unit,
+    autoHide: Boolean,
+    onChangeAutoHide: (Boolean) -> Unit,
     onQuitApplication: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -37,6 +43,7 @@ internal fun ToolbarControls(
             color = MaterialTheme.colorScheme.onSurface
         )
         val orientations = listOf(
+            ToolbarOrientation.WHEEL to stringResource(R.string.tool_wheel),
             ToolbarOrientation.HORIZONTAL to stringResource(R.string.horizontal),
             ToolbarOrientation.VERTICAL to stringResource(R.string.vertical)
         )
@@ -52,6 +59,11 @@ internal fun ToolbarControls(
                 colors = ButtonDefaults.buttonColors(containerColor = bg, contentColor = fg),
                 shape = RoundedCornerShape(Spacing.sm)
             ) { Text(text = label, style = MaterialTheme.typography.bodyMedium) }
+        }
+        CheckboxControl(stringResource(R.string.snap_to_edge), snapToEdge, onChangeSnapToEdge)
+        if (currentOrientation == ToolbarOrientation.WHEEL) {
+            CheckboxControl(stringResource(R.string.auto_hide_wheel), autoHide, onChangeAutoHide,
+                enabled = snapToEdge)
         }
         CheckboxControl(
             label = stringResource(R.string.clear_on_hiding_canvas),
@@ -131,36 +143,26 @@ internal fun CheckboxControl(
     label: String,
     isChecked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    description: String? = null
+    enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.sm),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(isChecked, enabled = enabled, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(horizontal = Spacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-            horizontalAlignment = Alignment.Start
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            description?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.ExtraLight,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-        }
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
+        )
         Checkbox(
             checked = isChecked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.width(24.dp).height(24.dp),
+            enabled = enabled,
+            onCheckedChange = null,
+            modifier = Modifier.size(24.dp),
             colors = CheckboxDefaults.colors(
                 checkmarkColor = MaterialTheme.colorScheme.onPrimary,
                 checkedColor = MaterialTheme.colorScheme.primary,

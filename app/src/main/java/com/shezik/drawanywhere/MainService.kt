@@ -24,6 +24,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.Rect
+import android.hardware.input.InputManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -32,14 +35,17 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.round
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.shezik.drawanywhere.view.DismissTargetView
 import com.shezik.drawanywhere.view.ToolbarLifecycleOwner
 import com.shezik.drawanywhere.view.canvas.NativeDrawCanvasView
-import com.shezik.drawanywhere.view.toolbar.DrawToolbar
+import com.shezik.drawanywhere.view.toolbar.ToolbarOverlay
+import com.shezik.drawanywhere.view.toolbar.ToolbarBounds
+import com.shezik.drawanywhere.view.toolbar.ToolbarOrientation
+import com.shezik.drawanywhere.view.toolbar.WheelLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,11 +65,19 @@ class MainService : Service() {
     private lateinit var drawController: DrawController
     private lateinit var windowManager: WindowManager
     private lateinit var canvasView: NativeDrawCanvasView
-    private lateinit var toolbarView: ComposeView
+    private lateinit var canvasParams: LayoutParams
+    private lateinit var toolbarView: ToolbarOverlay
+    private lateinit var toolbarParams: LayoutParams
+    private lateinit var toolbarBounds: ToolbarBounds
     private lateinit var dismissTargetView: DismissTargetView
     private lateinit var preferencesManager: PreferencesManager
     private lateinit var viewModel: DrawViewModel
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val maxTouchOpacity by lazy {
+        if (Build.VERSION.SDK_INT >= 31)
+            getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
+        else 1f
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -79,6 +93,9 @@ class MainService : Service() {
             initialUiState = initialUiState,
             initialServiceState = initialServiceState,
             stopService = { stopSelf() },
+            nearbyEdge = { position ->
+                toolbarBounds.nearbyEdge(position.round(), resources.displayMetrics.density)
+            },
             containsDismissTarget = { x, y -> dismissTargetView.containsScreenPoint(x, y) },
         )
 
@@ -93,7 +110,7 @@ class MainService : Service() {
         canvasView = NativeDrawCanvasView(this, drawController, viewModel)
         drawController.onStrokesChanged = { canvasView.invalidate() }
 
-        val canvasParams = LayoutParams(
+        canvasParams = LayoutParams(
             LayoutParams.MATCH_PARENT,
             LayoutParams.MATCH_PARENT,
             LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -102,16 +119,13 @@ class MainService : Service() {
                     LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-        applyCanvasPassthrough(canvasParams, initialUiState.canvasPassthrough)
 
         // -------- Setup toolbar (Compose) --------
         toolbarLifecycleOwner.start()
-        toolbarView = ComposeView(this).apply {
-            setContent { DrawToolbar(viewModel = viewModel) }
-        }
+        toolbarView = ToolbarOverlay(this, viewModel)
         toolbarLifecycleOwner.attachTo(toolbarView)
 
-        val toolbarParams = LayoutParams(
+        toolbarParams = LayoutParams(
             LayoutParams.WRAP_CONTENT,
             LayoutParams.WRAP_CONTENT,
             LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -121,7 +135,7 @@ class MainService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
 
-        applyToolbarPosition(toolbarParams, initialServiceState)
+        applyToolbarLayout()
         // ---------------------------------------
 
         // -------- Setup dismiss target (shown when dragging toolbar) --------
@@ -141,31 +155,33 @@ class MainService : Service() {
         dismissTargetView.visibility = View.GONE
         // --------------------------------------------------------------------
 
+        toolbarView.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (viewModel.uiState.value.toolbarOrientation != ToolbarOrientation.WHEEL) {
+                applyToolbarLayout()
+            }
+        }
+        canvasView.visibility = if (initialUiState.canvasVisible) View.VISIBLE else View.GONE
         windowManager.addView(canvasView, canvasParams)
         windowManager.addView(toolbarView, toolbarParams)
         windowManager.addView(dismissTargetView, dismissParams)
 
-        // Defer toolbar position validation until layout is complete
-        toolbarView.post {
-            applyToolbarPosition(toolbarParams, viewModel.serviceState.value)
-            windowManager.updateViewLayout(toolbarView, toolbarParams)
-        }
+        toolbarView.post { if (toolbarView.isAttachedToWindow) applyToolbarLayout() }
 
         // Observe UI state changes
         serviceScope.launch {
             viewModel.uiState.collect { state ->
-                applyCanvasPassthrough(canvasParams, state.canvasPassthrough)
-                windowManager.updateViewLayout(canvasView, canvasParams)
                 canvasView.visibility = if (state.canvasVisible) View.VISIBLE else View.GONE
+                applyToolbarLayout()
             }
         }
 
         // Observe service state changes
         serviceScope.launch {
+            var active: Boolean? = null
             viewModel.serviceState.collect { state ->
-                applyToolbarPosition(toolbarParams, state)
-                windowManager.updateViewLayout(toolbarView, toolbarParams)
-
+                applyToolbarLayout()
+                if (active == state.toolbarActive) return@collect
+                active = state.toolbarActive
                 val targetAlpha = if (state.toolbarActive) 1.0f else DrawViewModel.TOOLBAR_DIM_ALPHA
                 toolbarView.animate()
                     .alpha(targetAlpha)
@@ -190,40 +206,98 @@ class MainService : Service() {
         isRunning = true
     }
 
-    private fun applyCanvasPassthrough(params: LayoutParams, passthrough: Boolean) {
+    private fun applyCanvasPassthrough(passthrough: Boolean, opacity: Float) {
+        val params = canvasParams
+        val previousFlags = params.flags
         params.flags = if (passthrough)
             params.flags or LayoutParams.FLAG_NOT_TOUCHABLE
         else
             params.flags and LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (params.flags != previousFlags || params.alpha != opacity) {
+            params.alpha = opacity
+            if (canvasView.isAttachedToWindow) windowManager.updateViewLayout(canvasView, params)
+        }
     }
 
-    private fun applyToolbarPosition(params: LayoutParams, state: ServiceState) {
+    private fun applyToolbarLayout() {
+        val params = toolbarParams
+        val state = viewModel.serviceState.value
+        val ui = viewModel.uiState.value
+        val wheel = if (ui.toolbarOrientation == ToolbarOrientation.WHEEL)
+            WheelLayout.geometry(resources.displayMetrics.density, ui.secondDrawerOpen,
+                ui.canvasVisible && state.wheelMode != WheelMode.STOWED,
+                state.wheelReduced, Build.VERSION.SDK_INT >= 33)
+        else null
         val rounded = state.toolbarPosition.round()
-        val (screenWidth, screenHeight) = getUsableScreenSize(windowManager)
-        params.x = rounded.x.coerceIn(0, screenWidth - toolbarView.width)
-        params.y = rounded.y.coerceIn(0, screenHeight - toolbarView.height)
-        viewModel.setToolbarPosition(
-            Offset(params.x.toFloat(), params.y.toFloat())
+        val bounds = getUsableScreenBounds(windowManager)
+        toolbarBounds = ToolbarBounds(
+            bounds.left, bounds.top, bounds.right, bounds.bottom,
+            wheel?.placementSize(ui.canvasVisible) ?: toolbarView.width,
+            wheel?.placementSize(ui.canvasVisible) ?: toolbarView.height,
+            wheel?.margin(ui.canvasVisible) ?: 0,
         )
+        val (x, y) = toolbarBounds.place(rounded, state.placementEdge(ui))
+        if (x != rounded.x || y != rounded.y) {
+            viewModel.setToolbarPosition(Offset(x.toFloat(), y.toFloat()))
+        }
+
+        // Resolve size and origin before layout. Moving the window in a later layout
+        // callback exposes a frame with the small eye drawn at the old top left.
+        val stowedEdge = state.dockedEdge.takeIf { ui.snapToEdge && state.wheelMode == WheelMode.STOWED }
+        val size = wheel?.windowSize ?: LayoutParams.WRAP_CONTENT
+        val placement = wheel?.place(IntOffset(x, y), stowedEdge, ToolbarBounds(
+            bounds.left, bounds.top, bounds.right, bounds.bottom, size, size,
+        ))
+        val left = placement?.window?.x ?: x
+        val top = placement?.window?.y ?: y
+        // Android can block taps in the transparent corners outside the circular
+        // input region. A visible passthrough canvas shares the same opacity limit.
+        val eyeOnly = wheel?.eyeOnly == true
+        val shared = eyeOnly && ui.canvasVisible && ui.canvasPassthrough && Build.VERSION.SDK_INT >= 33
+        val limit = if (shared) WheelLayout.sharedOpacity(maxTouchOpacity) else maxTouchOpacity
+        applyCanvasPassthrough(ui.canvasPassthrough, if (ui.canvasPassthrough) limit else 1f)
+        val opacity = if (eyeOnly && Build.VERSION.SDK_INT >= 33 &&
+            (!ui.canvasVisible || ui.canvasPassthrough)) limit else 1f
+        if (params.x != left || params.y != top || params.width != size || params.height != size ||
+            params.alpha != opacity) {
+            params.alpha = opacity
+            params.x = left
+            params.y = top
+            params.width = size
+            params.height = size
+            if (toolbarView.isAttachedToWindow) windowManager.updateViewLayout(toolbarView, params)
+        }
+        toolbarView.updateWheel(wheel, placement?.eye ?: IntOffset.Zero,
+            animate = ui.canvasVisible || state.dockedEdge != null)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        toolbarView.post {
+            if (toolbarView.isAttachedToWindow) applyToolbarLayout()
+        }
     }
 
     @Suppress("DEPRECATION")
-    private fun getUsableScreenSize(wm: WindowManager): Pair<Int, Int> =
+    private fun getUsableScreenBounds(wm: WindowManager): Rect =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val metrics = wm.maximumWindowMetrics
-            val insets = metrics.windowInsets.getInsets(WindowInsets.Type.navigationBars())
+            val metrics = wm.currentWindowMetrics
+            val insets = metrics.windowInsets.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
             val b = metrics.bounds
-            (b.width() - insets.left - insets.right) to (b.height() - insets.top - insets.bottom)
+            Rect(insets.left, insets.top, b.width() - insets.right, b.height() - insets.bottom)
         } else {
             val size = Point()
             wm.defaultDisplay.getSize(size)
-            size.x to size.y
+            Rect(0, 0, size.x, size.y)
         }
 
     override fun onDestroy() {
         super.onDestroy()
         isRunning = false
         serviceScope.cancel()
+        if (::viewModel.isInitialized) viewModel.onServiceStopped()
         if (::toolbarView.isInitialized && toolbarView.isAttachedToWindow)
             windowManager.removeView(toolbarView)
         if (::canvasView.isInitialized && canvasView.isAttachedToWindow)

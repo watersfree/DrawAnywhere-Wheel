@@ -17,27 +17,36 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.shezik.drawanywhere.DrawViewModel
+import com.shezik.drawanywhere.WheelMode
 import com.shezik.drawanywhere.util.scrollFadingEdges
 import com.shezik.drawanywhere.ui.theme.DrawAnywhereTheme
 import com.shezik.drawanywhere.ui.theme.Spacing
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
-enum class ToolbarOrientation { HORIZONTAL, VERTICAL }
+enum class ToolbarOrientation { WHEEL, HORIZONTAL, VERTICAL }
 
 @Composable
 fun DrawToolbar(
     viewModel: DrawViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    eyeOffset: () -> IntOffset = { IntOffset.Zero },
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val canUndo by viewModel.canUndo.collectAsState()
     val canRedo by viewModel.canRedo.collectAsState()
     val canClearCanvas by viewModel.canClearCanvas.collectAsState()
     val lockMode by viewModel.lockMode.collectAsState()
+    val mode by remember(viewModel) {
+        viewModel.serviceState.map { it.wheelMode }.distinctUntilChanged()
+    }.collectAsState(initial = viewModel.serviceState.value.wheelMode)
 
     val haptics = LocalHapticFeedback.current
     val hScrollState = rememberScrollState()
@@ -48,12 +57,13 @@ fun DrawToolbar(
         canUndo = canUndo,
         canRedo = canRedo,
         canClearCanvas = canClearCanvas,
-        onCanvasVisibilityToggle = viewModel::toggleCanvasVisibility,
+        onCanvasVisibilityToggle = viewModel::onEyeClick,
         onCanvasPassthroughToggle = viewModel::toggleCanvasPassthrough,
         onClearCanvas = viewModel::clearCanvas,
         onUndo = viewModel::undo,
         onRedo = viewModel::redo,
         onPenTypeSwitch = viewModel::switchToPen,
+        onBrushChange = viewModel::setBrush,
         onColorChange = viewModel::setPenColor,
         onPresetColorChange = viewModel::setPresetColor,
         onStrokeWidthChange = viewModel::setStrokeWidth,
@@ -63,15 +73,20 @@ fun DrawToolbar(
         onChangeVisibleOnStart = viewModel::setVisibleOnStart,
         fingerDrawingEnabled = uiState.fingerDrawingEnabled,
         onChangeFingerDrawingEnabled = viewModel::setFingerDrawingEnabled,
+        onChangeSnapToEdge = viewModel::setSnapToEdge,
+        onChangeAutoHide = viewModel::setAutoHideDockedWheel,
         onCycleLockMode = viewModel::cycleLockMode,
         lockMode = lockMode,
         onQuitApplication = viewModel::quitApplication
     ).associateBy { it.id }
 
     DrawAnywhereTheme {
-        BoxWithConstraints {
+        BoxWithConstraints(contentAlignment = Alignment.Center) {
+            val wheel = uiState.toolbarOrientation == ToolbarOrientation.WHEEL
             DraggableToolbarCard(
-                modifier = modifier
+                wheel = wheel,
+                modifier = if (wheel) modifier.wrapContentSize(unbounded = true)
+                    .padding(WheelLayout.PADDING.dp) else modifier
                     .wrapContentSize(unbounded = true)
                     .widthIn(max = maxWidth)
                     .heightIn(max = maxHeight)
@@ -83,7 +98,7 @@ fun DrawToolbar(
                 haptics = haptics,
                 onPositionChange = viewModel::updateToolbarPosition,
                 onPositionSaved = viewModel::saveToolbarPosition,
-                onToolbarInteracted = viewModel::resetToolbarTimer,
+                onToolbarPressChanged = viewModel::onToolbarPressChanged,
                 onDragStart = viewModel::onDismissDragStart,
                 onDragPosition = viewModel::onDismissDragMove,
                 onDragEnd = viewModel::onDismissDragEnd,
@@ -91,6 +106,9 @@ fun DrawToolbar(
                 ToolbarButtonsContainer(
                     modifier = Modifier.padding(Spacing.sm),
                     uiState = uiState,
+                    mode = mode,
+                    eyeOffset = eyeOffset,
+                    onPopupChanged = viewModel::setWheelPopupOpen,
                     allButtonsMap = allButtonsMap,
                     onExpandToggleClick = viewModel::toggleSecondDrawer
                 )
@@ -103,10 +121,17 @@ fun DrawToolbar(
 internal fun ToolbarButtonsContainer(
     modifier: Modifier = Modifier,
     uiState: com.shezik.drawanywhere.UiState,
+    mode: WheelMode,
+    eyeOffset: () -> IntOffset,
+    onPopupChanged: (Boolean) -> Unit,
     allButtonsMap: Map<String, ToolbarButton>,
     onExpandToggleClick: () -> Unit
 ) {
     val orientation = uiState.toolbarOrientation
+    if (orientation == ToolbarOrientation.WHEEL) {
+        ToolWheel(uiState, allButtonsMap, mode, eyeOffset, onPopupChanged, onExpandToggleClick)
+        return
+    }
     val isFirstDrawerOpen = uiState.firstDrawerOpen
     val isSecondDrawerOpen = uiState.secondDrawerOpen
     val firstDrawerButtonIds = uiState.firstDrawerButtons
@@ -117,10 +142,6 @@ internal fun ToolbarButtonsContainer(
         it !in firstDrawerButtonIds && it !in secondDrawerButtonIds
     }
     val arrangement = Arrangement.spacedBy(Spacing.sm)
-    val popupAlignment = when (orientation) {
-        ToolbarOrientation.HORIZONTAL -> Alignment.TopCenter
-        ToolbarOrientation.VERTICAL -> Alignment.CenterEnd
-    }
     val animMod = Modifier.animateContentSize(
         animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy)
     )
@@ -132,13 +153,13 @@ internal fun ToolbarButtonsContainer(
 
     @Composable
     fun ToolbarContent() {
-        standaloneButtonIds.forEach { id -> allButtonsMap[id]?.let { RenderButton(it, popupAlignment) } }
+        standaloneButtonIds.forEach { id -> allButtonsMap[id]?.let { RenderButton(it) } }
         firstDrawerButtonIds.forEach { id ->
             allButtonsMap[id]?.let { btn ->
                 AnimatedVisibility(isFirstDrawerOpen,
                     enter = fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.5f),
                     exit = fadeOut(tween(300)) + scaleOut(tween(300), targetScale = 0.5f)
-                ) { RenderButton(btn, popupAlignment) }
+                ) { RenderButton(btn) }
             }
         }
         AnimatedVisibility(isDividerVisible, enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
@@ -155,7 +176,7 @@ internal fun ToolbarButtonsContainer(
                 AnimatedVisibility(visible,
                     enter = fadeIn(tween(300)) + scaleIn(tween(300), initialScale = 0.5f),
                     exit = fadeOut(tween(300)) + scaleOut(tween(300), targetScale = 0.5f)
-                ) { RenderButton(btn, popupAlignment) }
+                ) { RenderButton(btn) }
             }
         }
         AnimatedVisibility(isExpandButtonVisible,

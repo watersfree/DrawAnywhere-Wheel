@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">DrawAnywhere</string>
+    <string name="ink_brush">毛笔</string>
+    <string name="dynamic_pen">动态钢笔</string>
+    <string name="brush">画笔</string>
+    <string name="brush_style">笔刷</string>
+    <string name="tool_wheel">轮盘</string>
+    <string name="app_name">DrawAnywhere 轮盘版</string>
     <string name="permission_required">需要权限</string>
     <string name="overlay_permission_description">此应用需要悬浮窗权限来将画布放置在其他应用上。</string>
     <string name="permission_accept">继续</string>
@@ -16,12 +21,15 @@
     <string name="laser">激光笔</string>
     <string name="color">颜色</string>
     <string name="width">宽度</string>
+    <string name="brush_width_range">细 → 粗</string>
     <string name="opacity">不透明度</string>
     <string name="horizontal">横向</string>
     <string name="vertical">竖向</string>
     <string name="clear_on_hiding_canvas">隐藏画布时清空</string>
     <string name="canvas_visible_on_start">启动时显示画布</string>
     <string name="finger_drawing">手指绘制</string>
+    <string name="snap_to_edge">贴边自动靠边</string>
+    <string name="auto_hide_wheel">贴边隐藏轮盘</string>
     <string name="quit">退出</string>
     <string name="hide_canvas">隐藏画布</string>
     <string name="show_canvas">显示画布</string>

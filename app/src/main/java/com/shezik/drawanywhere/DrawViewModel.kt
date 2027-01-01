@@ -20,11 +20,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.shezik.drawanywhere.drawing.PointerDynamics
+import com.shezik.drawanywhere.model.BrushStyle
 import com.shezik.drawanywhere.model.PenConfig
 import com.shezik.drawanywhere.model.PenType
 import com.shezik.drawanywhere.model.StrokeModifier
 import com.shezik.drawanywhere.view.canvas.CanvasViewport
 import com.shezik.drawanywhere.view.canvas.LockMode
+import com.shezik.drawanywhere.view.toolbar.ToolbarEdge
 import com.shezik.drawanywhere.view.toolbar.ToolbarOrientation
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -38,10 +41,23 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class WheelMode { FULL, WRITING, STOWED }
+
 data class ServiceState(
     val toolbarPosition: Offset = Offset(32f, 64f),
-    val toolbarActive: Boolean = true
-)
+    val toolbarActive: Boolean = true,
+    val wheelMode: WheelMode = WheelMode.FULL,
+    val dockedEdge: ToolbarEdge? = null,
+) {
+    val wheelReduced get() = wheelMode == WheelMode.WRITING
+
+    // Keep the saved dock while the user can still tap the eye at the wheel's center.
+    fun placementEdge(ui: UiState): ToolbarEdge? = when {
+        !ui.snapToEdge -> null
+        ui.toolbarOrientation == ToolbarOrientation.WHEEL && !ui.canvasVisible && toolbarActive -> null
+        else -> dockedEdge
+    }
+}
 
 data class UiState(
     val canvasVisible: Boolean = true,
@@ -49,12 +65,14 @@ data class UiState(
     val autoClearCanvas: Boolean = false,
     val visibleOnStart: Boolean = true,
     val fingerDrawingEnabled: Boolean = true,
+    val snapToEdge: Boolean = false,
+    val autoHideDockedWheel: Boolean = false,
     val recentColors: List<Color> = emptyList(),
 
     val currentPenType: PenType = PenType.Pen,
     val penConfigs: Map<PenType, PenConfig> = defaultPenConfigs(),
 
-    val toolbarOrientation: ToolbarOrientation = ToolbarOrientation.HORIZONTAL,
+    val toolbarOrientation: ToolbarOrientation = ToolbarOrientation.WHEEL,
     val firstDrawerOpen: Boolean = canvasVisible,
     val secondDrawerOpen: Boolean = false,
 
@@ -67,7 +85,7 @@ data class UiState(
     val secondDrawerPinnedButtons: Set<String> = emptySet()
 ) {
     val currentPenConfig: PenConfig
-        get() = penConfigs[currentPenType] ?: PenConfig()
+        get() = penConfigs[currentPenType] ?: PenConfig(penType = currentPenType)
 }
 
 fun defaultPenConfigs(): Map<PenType, PenConfig> = PenType.entries.associateWith { type ->
@@ -86,11 +104,12 @@ class DrawViewModel(
     initialUiState: UiState,
     initialServiceState: ServiceState,
     private val stopService: () -> Unit,
-    private val containsDismissTarget: (Int, Int) -> Boolean,
+    private val nearbyEdge: (Offset) -> ToolbarEdge? = { null },
+    private val containsDismissTarget: (Int, Int) -> Boolean = { _, _ -> false },
 ) : ViewModel() {
     companion object {
         const val TOOLBAR_DIM_DELAY_MS = 3_000L
-        const val TOOLBAR_DIM_ALPHA = 0.5f
+        const val TOOLBAR_DIM_ALPHA = 0.72f
         const val TOOLBAR_DIM_DURATION_MS = 300L
     }
     private val _uiState = MutableStateFlow(initialUiState)
@@ -112,14 +131,24 @@ class DrawViewModel(
     val canRedo: StateFlow<Boolean> = controller.canRedo
     val canClearCanvas: StateFlow<Boolean> = controller.canClearStrokes
 
+    private var dimmingJob: Job? = null
+    private var wheelPopupOpen = false
+    private var toolbarPressed = false
+    private var penOverWheel = false
+    private val autoSave = _uiState
+        .debounce(300)
+        .onEach { state -> preferencesManager.saveUiState(state) }
+        .launchIn(viewModelScope)
+
     init {
-
-        _uiState
-            .debounce(300)
-            .onEach { state -> preferencesManager.saveUiState(state) }
-            .launchIn(viewModelScope)
-
         resetToolbarTimer()
+    }
+
+    // The launcher and quick settings tile can stop the overlay before debounce finishes.
+    fun onServiceStopped() {
+        autoSave.cancel()
+        dimmingJob?.cancel()
+        viewModelScope.launch { preferencesManager.saveUiState(uiState.value) }
     }
 
     override fun onCleared() {
@@ -143,7 +172,7 @@ class DrawViewModel(
     private var previousPenType: PenType? = null
     private var isStrokeDown: Boolean = false
 
-    fun startStroke(point: Offset, modifier: StrokeModifier) {
+    fun startStroke(point: Offset, modifier: StrokeModifier, dynamics: PointerDynamics = PointerDynamics()) {
         finishStroke()
 
         val newPenType = resolvePenType(modifier)
@@ -152,13 +181,19 @@ class DrawViewModel(
             switchToPen(newPenType)
         }
 
-        controller.createStroke(point)
+        controller.createStroke(point, dynamics)
         isStrokeDown = true
+        // Keep the wheel small between strokes, including a pause within a word.
+        val ui = uiState.value
+        if (ui.toolbarOrientation == ToolbarOrientation.WHEEL && ui.canvasVisible &&
+            !ui.canvasPassthrough && serviceState.value.wheelMode == WheelMode.FULL) {
+            _serviceState.update { it.copy(toolbarActive = false, wheelMode = WheelMode.WRITING) }
+        }
     }
 
-    fun updateStroke(point: Offset) {
+    fun updateStroke(point: Offset, dynamics: PointerDynamics = PointerDynamics()) {
         if (!isStrokeDown) return
-        controller.updateLatestStroke(point)
+        controller.updateLatestStroke(point, dynamics)
     }
 
     fun finishStroke() {
@@ -176,7 +211,17 @@ class DrawViewModel(
     fun toggleCanvasVisibility() =
         setCanvasVisibility(!uiState.value.canvasVisible)
 
+    fun onEyeClick() {
+        if (serviceState.value.wheelMode == WheelMode.STOWED) {
+            restoreWheel()
+        } else {
+            toggleCanvasVisibility()
+        }
+    }
+
     fun setCanvasVisibility(visible: Boolean) {
+        if (!visible) penOverWheel = false
+        if (serviceState.value.wheelMode != WheelMode.FULL || !visible) restoreWheel()
         var currentPassthrough = uiState.value.canvasPassthrough
         var currentPinned = uiState.value.secondDrawerPinnedButtons
 
@@ -186,11 +231,10 @@ class DrawViewModel(
             currentPinned = getPinSecondDrawerButtonResult("passthrough", false)
         }
 
-        val currentFirstOpen = uiState.value.firstDrawerOpen
         _uiState.update { it.copy(
             canvasVisible = visible,
             canvasPassthrough = currentPassthrough,
-            firstDrawerOpen = !currentFirstOpen,
+            firstDrawerOpen = visible,
             secondDrawerPinnedButtons = currentPinned
         ) }
     }
@@ -217,9 +261,13 @@ class DrawViewModel(
         _uiState.update { it.copy(recentColors = updated.take(6)) }
     }
 
-    fun setStrokeWidth(width: Float) = updateCurrentPenConfig { copy(width = width) }
+    fun setBrush(brush: BrushStyle) {
+        if (uiState.value.currentPenType.supportsBrush) updateCurrentPenConfig { copy(brush = brush) }
+    }
 
-    fun setStrokeAlpha(alpha: Float) = updateCurrentPenConfig { copy(alpha = alpha) }
+    fun setStrokeWidth(width: Float) = updateCurrentPenConfig { withSettings(width = width) }
+
+    fun setStrokeAlpha(alpha: Float) = updateCurrentPenConfig { withSettings(alpha = alpha) }
 
     private fun updateCurrentPenConfig(transform: PenConfig.() -> PenConfig) {
         _uiState.update { state ->
@@ -234,8 +282,10 @@ class DrawViewModel(
     fun setToolbarPosition(position: Offset) =
         _serviceState.update { it.copy(toolbarPosition = position) }
 
-    fun updateToolbarPosition(offset: Offset) =
-        setToolbarPosition(serviceState.value.toolbarPosition + offset)
+    fun updateToolbarPosition(offset: Offset) {
+        if (offset == Offset.Zero) return
+        _serviceState.update { it.copy(toolbarPosition = it.toolbarPosition + offset, dockedEdge = null) }
+    }
 
     fun saveToolbarPosition() = viewModelScope.launch {
         preferencesManager.saveServiceState(serviceState.value)
@@ -245,30 +295,81 @@ class DrawViewModel(
     fun undo() = controller.undo()
     fun redo() = controller.redo()
 
-    private var dimmingJob: Job? = null
+    private fun restoreWheel() {
+        _serviceState.update { it.copy(wheelMode = WheelMode.FULL) }
+        resetToolbarTimer()
+    }
+
+    fun setWheelPopupOpen(open: Boolean) {
+        wheelPopupOpen = open
+        resetToolbarTimer()
+    }
+
+    /** Hover may reveal a stowed ring, but must never reveal a manually hidden canvas. */
+    fun onWheelHover(inside: Boolean, overEye: Boolean) {
+        val ui = uiState.value
+        if (ui.toolbarOrientation != ToolbarOrientation.WHEEL) return
+        if (penOverWheel != inside) {
+            penOverWheel = inside
+            scheduleDimming()
+        }
+        if (!inside || !ui.canvasVisible) return
+        val state = serviceState.value
+        if (overEye && state.wheelMode != WheelMode.FULL) restoreWheel()
+        else if (state.wheelMode == WheelMode.FULL && !state.toolbarActive) setToolbarActive(true)
+    }
+
+    fun onToolbarPressChanged(pressed: Boolean) {
+        if (toolbarPressed == pressed) return
+        toolbarPressed = pressed
+        resetToolbarTimer()
+    }
 
     fun resetToolbarTimer() {
-        dimmingJob?.cancel()
         setToolbarActive(true)
+        scheduleDimming()
+    }
+
+    private fun scheduleDimming() {
+        dimmingJob?.cancel()
+        if (toolbarPressed || wheelPopupOpen || penOverWheel) return
         dimmingJob = viewModelScope.launch {
             delay(TOOLBAR_DIM_DELAY_MS)
             setToolbarActive(false)
         }
     }
 
-    fun setToolbarActive(state: Boolean) =
-        _serviceState.update { it.copy(toolbarActive = state) }
+    fun setToolbarActive(state: Boolean) {
+        val ui = uiState.value
+        _serviceState.update {
+            val mode = when {
+                !state && ui.snapToEdge && ui.autoHideDockedWheel && it.dockedEdge != null &&
+                    ui.canvasVisible && ui.toolbarOrientation == ToolbarOrientation.WHEEL &&
+                    !wheelPopupOpen -> WheelMode.STOWED
+                state && it.wheelReduced -> WheelMode.FULL
+                // A press on the stowed eye must finish as "restore", never "hide canvas".
+                else -> it.wheelMode
+            }
+            it.copy(toolbarActive = state, wheelMode = mode)
+        }
+    }
 
     fun toggleToolbarOrientation() =
         setToolbarOrientation(
             when (uiState.value.toolbarOrientation) {
-                ToolbarOrientation.VERTICAL -> ToolbarOrientation.HORIZONTAL
+                ToolbarOrientation.VERTICAL -> ToolbarOrientation.WHEEL
+                ToolbarOrientation.WHEEL -> ToolbarOrientation.HORIZONTAL
                 ToolbarOrientation.HORIZONTAL -> ToolbarOrientation.VERTICAL
             }
         )
 
-    fun setToolbarOrientation(orientation: ToolbarOrientation) =
+    fun setToolbarOrientation(orientation: ToolbarOrientation) {
+        if (orientation != ToolbarOrientation.WHEEL) {
+            penOverWheel = false
+            restoreWheel()
+        }
         _uiState.update { it.copy(toolbarOrientation = orientation) }
+    }
 
     fun toggleFirstDrawer() =
         setFirstDrawerOpen(!uiState.value.firstDrawerOpen)
@@ -305,6 +406,23 @@ class DrawViewModel(
     fun setFingerDrawingEnabled(state: Boolean) =
         _uiState.update { it.copy(fingerDrawingEnabled = state) }
 
+    fun setSnapToEdge(enabled: Boolean) {
+        _uiState.update { it.copy(snapToEdge = enabled) }
+        updateDockedEdge()
+        saveToolbarPosition()
+    }
+
+    fun setAutoHideDockedWheel(enabled: Boolean) {
+        _uiState.update { it.copy(autoHideDockedWheel = enabled) }
+        restoreWheel()
+    }
+
+    private fun updateDockedEdge() {
+        val edge = if (uiState.value.snapToEdge) nearbyEdge(serviceState.value.toolbarPosition) else null
+        _serviceState.update { it.copy(dockedEdge = edge) }
+        if (edge == null && serviceState.value.wheelMode == WheelMode.STOWED) restoreWheel()
+    }
+
     // --- Viewport ---
 
     fun setViewport(viewport: CanvasViewport) {
@@ -329,14 +447,16 @@ class DrawViewModel(
         _viewport.value = _viewport.value.resetAt(screenCenter)
     }
 
-    fun onDismissDragStart() { _dismissTarget.value = DismissTarget.Visible(false) }
+    fun onDismissDragStart() {
+        if (serviceState.value.wheelMode == WheelMode.STOWED) restoreWheel()
+        // A stationary long press on the hidden eye must not lose its pending edge.
+        if (uiState.value.canvasVisible || uiState.value.toolbarOrientation != ToolbarOrientation.WHEEL)
+            _serviceState.update { it.copy(dockedEdge = null) }
+        _dismissTarget.value = DismissTarget.Visible(false)
+    }
 
-    fun onDismissDragMove(fingerPosInToolbar: Offset) {
-        val pos = serviceState.value.toolbarPosition
-        val active = containsDismissTarget(
-            (pos.x + fingerPosInToolbar.x).toInt(),
-            (pos.y + fingerPosInToolbar.y).toInt()
-        )
+    fun onDismissDragMove(screenPoint: Offset) {
+        val active = containsDismissTarget(screenPoint.x.toInt(), screenPoint.y.toInt())
         _dismissTarget.value = DismissTarget.Visible(active)
     }
 
@@ -347,6 +467,7 @@ class DrawViewModel(
             quitApplication(savePosition = false)
             return false
         }
+        if (serviceState.value.dockedEdge == null) updateDockedEdge()
         _dismissTarget.value = DismissTarget.Hidden
         return true
     }

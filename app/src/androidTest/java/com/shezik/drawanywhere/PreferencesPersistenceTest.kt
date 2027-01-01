@@ -2,6 +2,7 @@ package com.shezik.drawanywhere
 
 import androidx.compose.ui.geometry.Offset
 import androidx.test.platform.app.InstrumentationRegistry
+import com.shezik.drawanywhere.model.BrushStyle
 import com.shezik.drawanywhere.model.PenType
 import com.shezik.drawanywhere.view.toolbar.ToolbarOrientation
 import kotlinx.coroutines.test.runTest
@@ -35,6 +36,24 @@ class PreferencesPersistenceTest {
     }
 
     @Test
+    fun penAndLaserStylesRoundTripIndependently() = runTest {
+        val prefs = PreferencesManager(appContext)
+        val original = prefs.getSavedUiState()
+        val configs = defaultPenConfigs().toMutableMap()
+        configs[PenType.Pen] = configs.getValue(PenType.Pen).copy(brush = BrushStyle.Dynamic)
+        configs[PenType.Laser] = configs.getValue(PenType.Laser).copy(brush = BrushStyle.Brush)
+        try {
+            prefs.saveUiState(UiState(penConfigs = configs))
+            val state = prefs.getSavedUiState()
+            assertEquals(BrushStyle.Dynamic, state.penConfigs.getValue(PenType.Pen).brush)
+            assertEquals(BrushStyle.Brush, state.penConfigs.getValue(PenType.Laser).brush)
+            assertEquals(BrushStyle.Dynamic, state.penConfigs.getValue(PenType.Rectangle).brush)
+        } finally {
+            prefs.saveUiState(original)
+        }
+    }
+
+    @Test
     fun serviceStateSaveAndLoadRoundTrip() = runTest {
         val prefs = PreferencesManager(appContext)
         val original = ServiceState(toolbarPosition = Offset(123f, 456f))
@@ -54,6 +73,6 @@ class PreferencesPersistenceTest {
         assertTrue(state.canvasVisible)
         assertFalse(state.canvasPassthrough)
         assertEquals(PenType.Pen, state.currentPenType)
-        assertEquals(ToolbarOrientation.HORIZONTAL, state.toolbarOrientation)
+        assertEquals(ToolbarOrientation.WHEEL, state.toolbarOrientation)
     }
 }
